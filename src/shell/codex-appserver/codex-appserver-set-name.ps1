@@ -86,7 +86,10 @@ function Wait-Response {
             return $msg.result
         }
         if ($msg.method -eq "thread/name/updated") {
-            $updatedName = $msg.params.name
+            $updatedName = $msg.params.threadName
+            if (-not $updatedName) {
+                $updatedName = $msg.params.name
+            }
             if (-not $updatedName -and $msg.params.thread -and $msg.params.thread.name) {
                 $updatedName = $msg.params.thread.name
             }
