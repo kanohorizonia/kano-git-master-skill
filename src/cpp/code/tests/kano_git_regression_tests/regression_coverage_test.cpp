@@ -513,8 +513,8 @@ TEST_CASE("audit JSONL fixtures are checked out LF-only",
 
 TEST_CASE("dogfood incident manifest maps stable source cases without execution claims",
           "[unit][regression][coverage][KG-TSK-0052]") {
-  constexpr std::size_t kExpectedIncidentCount = 40;
-  constexpr std::size_t kExpectedLinkedCaseCount = 112;
+  constexpr std::size_t kExpectedIncidentCount = 41;
+  constexpr std::size_t kExpectedLinkedCaseCount = 115;
   const auto manifest = RepoRoot() / "assets" / "regression" / "incidents.json";
   const auto loaded = LoadCoverageManifest(manifest);
 
@@ -522,6 +522,12 @@ TEST_CASE("dogfood incident manifest maps stable source cases without execution 
   REQUIRE(loaded.ok);
   REQUIRE(loaded.report.incidents.size() == kExpectedIncidentCount);
   REQUIRE(loaded.report.gaps.empty());
+
+  const auto closedAudit = std::find_if(
+      loaded.report.incidents.begin(), loaded.report.incidents.end(),
+      [](const Incident &item) { return item.incidentId == "KOA-BUG-0218"; });
+  REQUIRE(closedAudit != loaded.report.incidents.end());
+  REQUIRE(closedAudit->regressionCases.size() == 3);
 
   const auto machineJsonIncident = std::find_if(
       loaded.report.incidents.begin(), loaded.report.incidents.end(),

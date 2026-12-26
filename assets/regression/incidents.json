@@ -6,7 +6,7 @@
       "incident_date": "2026-12-26",
       "root_cause": "KOG exposed seven operation inputs and two durability fields. Missing lease recovery and the ambiguous post-unlink result prevented the closed Ark audit v1 gate from admitting confirmed Backlog GC publication.",
       "backlog_ref": "KOA-BUG-0218",
-      "change_ref": "KOA-BUG-0218",
+      "change_ref": "ce0c5addd785fa08ffef5aec61d815a537aa058c",
       "workflow_contracts": ["closed-audit-capability-v1"],
       "regression_cases": [
         {
