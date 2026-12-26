@@ -53,7 +53,7 @@ repositories or lowercase 64-hex for SHA-256 repositories. It is deliberately
 not a SHA-256 digest of catalog content. All other fields whose names end in
 `Sha256` are exactly lowercase 64-hex SHA-256 digests.
 The `commit-plan` kind permits only the three plan routes;
-`operation-descriptor` permits only the four converge routes. It also
+`operation-descriptor` permits the four converge routes and `audit.lease.recover`. It also
 contains an opaque confined audit-root selector: exactly `plan-` or
 `operation-` followed by the lowercase 64-hex input-identity digest. This is
 a leaf name, not a location, and its prefix must match `inputKind`. The reader
@@ -315,12 +315,29 @@ The v1 route/input matrix is exact:
 | `converge.branches.apply` | `operation-descriptor` |
 | `converge.branches.recover` | `operation-descriptor` |
 | `converge.branches.retire` | `operation-descriptor` |
+| `audit.lease.recover` | `operation-descriptor` |
 
 Every listed route reserves before its first mutation, retains one active
 owner, appends ordered internal per-repository mutation events, and publishes
 one terminal receipt. Nested plan execution borrows the active owner and may
 add a hash-bound supplemental frozen-plan artifact; it never publishes a
 nested receipt. A route/input mismatch is rejected before reservation.
+
+Run `kog audit lease inspect --json` to review an existing v1 execution lease
+in the common Git directory. Run `kog audit lease recover --confirm
+--expected-metadata-sha256 <digest> --json` only after reviewing the orphan.
+The descriptor freezes exactly `confirm` (boolean) and `expectedMetadataSha256`
+(64 lowercase hex digits). The command requires affirmative confirmation.
+Optional `--correlation-file` supplies provenance, and `--timeout-ms` bounds
+the native lock wait to 0 through 30000 ms (default 0).
+
+Recovery requires exclusive native ownership and matching canonical v1 bytes
+for this repository. Only `held` or `release-prepared` records may be settled.
+KOG flushes a reviewed `released` record containing the prior digest and the
+recovery run identity. It holds the native lock through terminal publication.
+A failed publication can leave the lease settled with incomplete evidence.
+Reinspect before any further action. This route neither creates missing leases
+nor grants permission to run Git mutations.
 
 Each converge route freezes a closed, typed operation descriptor. Descriptor
 options contain only bounded booleans, integer job counts, closed strategy
@@ -478,8 +495,15 @@ reopened and file-flushed, and directory-synced only after the event stream is
 durable. Reservation first creates and flushes `publication-pending.json` and
 syncs its attempt directory. Verification rejects the attempt while that
 sentinel exists, including the interval where `receipt.json` is already visible.
-Only after the receipt file and its directory entry are durable does KOG remove
-the sentinel and sync the attempt directory again. Every newly created audit
+After flushing the receipt, sentinel and attempt directory, KOG commits
+publication by unlinking the sentinel
+(`publicationCommitPoint=pending-unlink-after-required-flushes`). Failure
+before unlink fails finalization and cannot be retried by destruction.
+A failed directory sync after unlink yields `CommittedWithCleanupUncertainty`,
+emits `audit-publication-cleanup-uncertain`, and leaves the catalog unpromoted.
+This committed result must never trigger source rollback. If pending reappears
+after restart, verification rejects the receipt until reconciliation
+(`postCommitCleanup=typed-uncertainty-conservative-restart`). Every newly created audit
 hierarchy directory entry also syncs its parent. On POSIX each directory sync
 is required. On Windows, KOG first verifies a non-reparse directory handle,
 then attempts a separate directory flush; only documented unsupported-directory-

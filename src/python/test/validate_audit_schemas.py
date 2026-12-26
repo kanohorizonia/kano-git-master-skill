@@ -79,7 +79,12 @@ def main() -> int:
         "auditEventVersions": [1], "runReceiptVersions": [1],
         "auditVerificationVersions": [1], "auditHandoffVersions": [1],
         "provenanceGrantsAuthority": False,
-        "durability": {"fileFlush": "required", "directorySync": "required-posix-best-effort-windows"},
+        "durability": {
+            "fileFlush": "required",
+            "directorySync": "required-posix-best-effort-windows",
+            "publicationCommitPoint": "pending-unlink-after-required-flushes",
+            "postCommitCleanup": "typed-uncertainty-conservative-restart",
+        },
         "supportedInputs": [
             {"route": "commit.plan", "inputKind": "commit-plan"},
             {"route": "commit-push.plan", "inputKind": "commit-plan"},
@@ -88,10 +93,22 @@ def main() -> int:
             {"route": "converge.branches.apply", "inputKind": "operation-descriptor"},
             {"route": "converge.branches.recover", "inputKind": "operation-descriptor"},
             {"route": "converge.branches.retire", "inputKind": "operation-descriptor"},
+            {"route": "audit.lease.recover", "inputKind": "operation-descriptor"},
         ],
     }
     assert_valid(capability_validator, capability, "audit capability")
     assert_invalid(capability_validator, {**capability, "path": "/private"}, "capability path leak")
+
+    inputs = capability["supportedInputs"]
+    for invalid in (inputs[:-1], inputs + [inputs[-1]], inputs[:-1] + [inputs[0]],
+                    inputs[:-1] + [dict(inputs[-1], inputKind="commit-plan")]):
+        assert_invalid(capability_validator, dict(capability, supportedInputs=invalid), "closed inputs")
+    for key in capability["durability"]:
+        broken = capability["durability"].copy()
+        del broken[key]
+        assert_invalid(capability_validator, dict(capability, durability=broken), "missing " + key)
+        broken[key] = "unknown"
+        assert_invalid(capability_validator, dict(capability, durability=broken), "invalid " + key)
 
     verification_failure = {
         "schemaName": "kog.auditVerification", "schemaVersion": 1, "ok": False,

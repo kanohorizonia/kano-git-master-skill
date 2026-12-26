@@ -3,6 +3,7 @@ add_executable(kano_git_cli_tests
   functional/auth_module_boundary_test.cpp
   functional/audit_contract_test.cpp
   functional/audit_handoff_cli_test.cpp
+  functional/audit_lease_cli_test.cpp
   functional/cloudflare_ssh_bootstrap_test.cpp
   functional/https_auth_bootstrap_test.cpp
   functional/functional_test_main.cpp

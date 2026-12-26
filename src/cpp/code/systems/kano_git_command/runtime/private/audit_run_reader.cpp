@@ -20,26 +20,6 @@ constexpr std::uintmax_t kMarkerByteLimit = 64U << 10U;
 constexpr std::uintmax_t kEventsByteLimit = 64U << 20U;
 constexpr std::uintmax_t kInputByteLimit = 4U << 20U;
 
-constexpr std::array<std::pair<std::string_view, std::string_view>, 7>
-    kSupportedRouteInputPairs = {{
-        {"commit.plan", "commit-plan"},
-        {"commit-push.plan", "commit-plan"},
-        {"plan.apply", "commit-plan"},
-        {"converge.repos", "operation-descriptor"},
-        {"converge.branches.apply", "operation-descriptor"},
-        {"converge.branches.recover", "operation-descriptor"},
-        {"converge.branches.retire", "operation-descriptor"},
-    }};
-
-auto IsSupportedRouteInputPair(const std::string_view InRoute,
-                               const std::string_view InInputKind) -> bool {
-    return std::any_of(kSupportedRouteInputPairs.begin(),
-                       kSupportedRouteInputPairs.end(),
-                       [&](const auto& pair) {
-                           return pair.first == InRoute && pair.second == InInputKind;
-                       });
-}
-
 auto IsValidPolicy(const OperationAuditRunReadPolicy& InPolicy) -> bool {
     return (InPolicy.markerMatch == OperationAuditMarkerMatchPolicy::ExactSpec ||
             InPolicy.markerMatch == OperationAuditMarkerMatchPolicy::IdentityOnly) &&
@@ -564,7 +544,7 @@ auto ValidateFrozenInput(const OperationAuditSpec& InSpec,
             correlationDoc = &frozenDoc.at("correlation");
         }
         std::string correlationError;
-        const auto frozenCorrelation = ParseOperationCorrelationEnvelope(
+        const auto frozenCorrelation = ParseFrozenCorrelationEnvelope(
             correlationDoc->dump(), &correlationError);
         const auto receiptParentRunId = InReceipt.parentRunId.value_or("");
         const auto receiptCorrelationMatches = [&](const auto& correlation) {
@@ -600,6 +580,10 @@ auto ValidateFrozenInput(const OperationAuditSpec& InSpec,
               frozenCorrelation->producerId != InSpec.correlation.producerId ||
               frozenCorrelation->routeId != InSpec.correlation.routeId))) {
             return OperationAuditRunReadCode::FrozenCorrelationMismatch;
+        }
+        if (verifiedRoute == kLeaseRecoveryRoute &&
+            !ValidLeaseRecoveryDescriptor(InFrozenBytes, *frozenCorrelation)) {
+            return OperationAuditRunReadCode::FrozenOperationIdentityMismatch;
         }
     } catch (...) {
         return OperationAuditRunReadCode::MalformedEvidence;

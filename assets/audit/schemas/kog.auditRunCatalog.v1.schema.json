@@ -27,7 +27,7 @@
       "required": ["runId", "parentRunId", "attempt", "inputKind", "route", "planId", "planSha256", "sourceSha256", "sourceSizeBytes", "auditRootSelector", "auditRootSha256", "state", "outcome", "repositories", "repositoryIdentityHeadSha256", "correlationSha256", "observedAtUtc", "receiptSha256", "finishedAtUtc", "redaction", "truncation"],
       "properties": {
         "runId": {"$ref": "#/$defs/stableId"}, "parentRunId": {"anyOf": [{"$ref": "#/$defs/stableId"}, {"type": "null"}]},
-        "attempt": {"type": "integer", "minimum": 1, "maximum": 4294967295}, "inputKind": {"enum": ["commit-plan", "operation-descriptor"]}, "route": {"enum": ["commit.plan", "commit-push.plan", "plan.apply", "converge.repos", "converge.branches.apply", "converge.branches.recover", "converge.branches.retire"]}, "planId": {"$ref": "#/$defs/stableId"},
+        "attempt": {"type": "integer", "minimum": 1, "maximum": 4294967295}, "inputKind": {"enum": ["commit-plan", "operation-descriptor"]}, "route": {"enum": ["commit.plan", "commit-push.plan", "plan.apply", "converge.repos", "converge.branches.apply", "converge.branches.recover", "converge.branches.retire", "audit.lease.recover"]}, "planId": {"$ref": "#/$defs/stableId"},
         "planSha256": {"$ref": "#/$defs/sha256"}, "sourceSha256": {"$ref": "#/$defs/sha256"}, "sourceSizeBytes": {"type": "integer", "minimum": 0, "maximum": 4194304}, "auditRootSelector": {"type": "string", "pattern": "^(plan|operation)-[0-9a-f]{64}$"}, "auditRootSha256": {"$ref": "#/$defs/sha256"},
         "state": {"enum": ["pending", "incomplete", "final"]},
         "outcome": {"anyOf": [{"$ref": "#/$defs/outcome"}, {"type": "null"}]},
@@ -40,7 +40,7 @@
       },
       "allOf": [
         {"if": {"properties": {"inputKind": {"const": "commit-plan"}}}, "then": {"properties": {"route": {"enum": ["commit.plan", "commit-push.plan", "plan.apply"]}, "auditRootSelector": {"pattern": "^plan-[0-9a-f]{64}$"}}}},
-        {"if": {"properties": {"inputKind": {"const": "operation-descriptor"}}}, "then": {"properties": {"route": {"enum": ["converge.repos", "converge.branches.apply", "converge.branches.recover", "converge.branches.retire"]}, "auditRootSelector": {"pattern": "^operation-[0-9a-f]{64}$"}}}},
+        {"if": {"properties": {"inputKind": {"const": "operation-descriptor"}}}, "then": {"properties": {"route": {"enum": ["converge.repos", "converge.branches.apply", "converge.branches.recover", "converge.branches.retire", "audit.lease.recover"]}, "auditRootSelector": {"pattern": "^operation-[0-9a-f]{64}$"}}}},
         {"if": {"properties": {"state": {"const": "final"}}}, "then": {"properties": {"outcome": {"$ref": "#/$defs/outcome"}, "receiptSha256": {"$ref": "#/$defs/sha256"}, "finishedAtUtc": {"$ref": "#/$defs/utc"}, "repositoryIdentityHeadSha256": {"$ref": "#/$defs/sha256"}}}},
         {"if": {"properties": {"state": {"const": "pending"}}}, "then": {"properties": {"outcome": {"type": "null"}, "receiptSha256": {"type": "null"}, "finishedAtUtc": {"type": "null"}, "repositoryIdentityHeadSha256": {"const": ""}}}},
         {"if": {"properties": {"state": {"const": "incomplete"}}}, "then": {"properties": {"outcome": {"type": "null"}, "receiptSha256": {"type": "null"}, "finishedAtUtc": {"$ref": "#/$defs/utc"}, "repositoryIdentityHeadSha256": {"const": ""}}}}

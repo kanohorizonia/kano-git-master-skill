@@ -136,11 +136,6 @@ auto IsStrictUtcTimestamp(const std::string_view value) -> bool {
     static constexpr std::array<int, 12> days = {31,28,31,30,31,30,31,31,30,31,30,31};
     return day <= days[month - 1] + (month == 2 && (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) ? 1 : 0);
 }
-auto IsSupportedRouteInputPair(const std::string_view route, const std::string_view input) -> bool {
-    static constexpr std::array<std::pair<std::string_view, std::string_view>, 7> pairs = {{{"commit.plan","commit-plan"},{"commit-push.plan","commit-plan"},{"plan.apply","commit-plan"},{"converge.repos","operation-descriptor"},{"converge.branches.apply","operation-descriptor"},{"converge.branches.recover","operation-descriptor"},{"converge.branches.retire","operation-descriptor"}}};
-    return std::any_of(pairs.begin(), pairs.end(), [&](const auto& pair) { return pair.first == route && pair.second == input; });
-}
-
 auto CatalogRoot(const OperationAuditSpec& InSpec, const OperationAuditPaths& InPaths) -> std::filesystem::path {
     const auto selector = (InSpec.inputKind == "commit-plan" ? "plan-" : "operation-") + audit::Sha256Hex(InSpec.inputIdentity);
     if (InPaths.auditRoot.filename() == selector)

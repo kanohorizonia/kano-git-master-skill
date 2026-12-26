@@ -99,7 +99,9 @@ auto MakeUnicodeString(std::wstring& InStorage, UNICODE_STRING* OutName) -> bool
 
 auto NtOpenRelative(const HANDLE InParent, const std::string_view InName,
                     const ACCESS_MASK InAccess, const ULONG InOptions,
-                    DWORD* OutError) -> ScopedHandle {
+                    DWORD* OutError,
+                    ULONG share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+    -> ScopedHandle {
     std::wstring name = std::filesystem::path(std::string(InName)).wstring();
     UNICODE_STRING unicode{};
     if (!MakeUnicodeString(name, &unicode)) {
@@ -113,7 +115,7 @@ auto NtOpenRelative(const HANDLE InParent, const std::string_view InName,
     HANDLE handle = INVALID_HANDLE_VALUE;
     const NTSTATUS status = NtOpenFile(
         &handle, InAccess, &attributes, &statusBlock,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, InOptions);
+        share, InOptions);
     if (status < 0) {
         if (OutError) *OutError = RtlNtStatusToDosError(status);
         return {};
@@ -365,6 +367,58 @@ auto AuditEvidenceDirectory::Open(const OperationAuditPaths& InPaths,
     AuditEvidenceDirectory result(attempt.release());
     InvokePinnedTestHook();
     return result;
+#endif
+}
+
+auto AuditEvidenceDirectory::Matches(const OperationAuditPaths& InPaths) const -> bool {
+    const auto current = Open(InPaths, nullptr);
+    if (!current) return false;
+#if defined(_WIN32)
+    BY_HANDLE_FILE_INFORMATION held{}, named{};
+    return GetFileInformationByHandle(reinterpret_cast<HANDLE>(mHandle), &held) &&
+        GetFileInformationByHandle(reinterpret_cast<HANDLE>(current->mHandle), &named) &&
+        held.dwVolumeSerialNumber == named.dwVolumeSerialNumber &&
+        held.nFileIndexHigh == named.nFileIndexHigh && held.nFileIndexLow == named.nFileIndexLow;
+#else
+    struct stat held{}, named{};
+    return ::fstat(static_cast<int>(mHandle), &held) == 0 &&
+        ::fstat(static_cast<int>(current->mHandle), &named) == 0 &&
+        held.st_dev == named.st_dev && held.st_ino == named.st_ino;
+#endif
+}
+
+// Only the writer may clear the exact reserved sentinel. Use a handle relative
+// to the pinned attempt so a same-path replacement cannot redirect the unlink.
+auto AuditEvidenceDirectory::UnlinkPending(std::string_view InExpected) const -> bool {
+    constexpr auto name = "publication-pending.json";
+    if (InExpected.empty() || InExpected.size() > (64U << 10U)) return false;
+    std::string bytes(InExpected.size(), '\0');
+#if defined(_WIN32)
+    auto file = NtOpenRelative(reinterpret_cast<HANDLE>(mHandle), name,
+        FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_DATA | DELETE | SYNCHRONIZE,
+        FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT | FILE_NON_DIRECTORY_FILE,
+        nullptr, FILE_SHARE_READ);
+    BY_HANDLE_FILE_INFORMATION info{};
+    DWORD count = 0;
+    if (!file.valid() || !GetFileInformationByHandle(file.get(), &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || info.nNumberOfLinks != 1 ||
+        info.nFileSizeHigh || info.nFileSizeLow != bytes.size() ||
+        !ReadFile(file.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr) ||
+        count != bytes.size() || bytes != InExpected || !FlushFileBuffers(file.get())) return false;
+    FILE_DISPOSITION_INFO disposition{TRUE};
+    return SetFileInformationByHandle(file.get(), FileDispositionInfo, &disposition,
+                                      sizeof(disposition)) != 0;
+#else
+    const int dir = static_cast<int>(mHandle);
+    ScopedFd file(::openat(dir, name, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
+    struct stat held{}, named{};
+    if (!file.valid() || ::fstat(file.get(), &held) != 0 || !S_ISREG(held.st_mode) ||
+        held.st_nlink != 1 || held.st_size != static_cast<off_t>(bytes.size()) ||
+        ::pread(file.get(), bytes.data(), bytes.size(), 0) != static_cast<ssize_t>(bytes.size()) ||
+        bytes != InExpected || ::fsync(file.get()) != 0 || ::fsync(dir) != 0 ||
+        ::fstatat(dir, name, &named, AT_SYMLINK_NOFOLLOW) != 0 ||
+        held.st_dev != named.st_dev || held.st_ino != named.st_ino) return false;
+    return ::unlinkat(dir, name, 0) == 0;
 #endif
 }
 

@@ -15,11 +15,11 @@
     "auditVerificationVersions": {"const": [1]},
     "auditHandoffVersions": {"const": [1]},
     "supportedInputs": {
-      "type": "array", "minItems": 7, "maxItems": 7, "uniqueItems": true,
+      "type": "array", "minItems": 8, "maxItems": 8, "uniqueItems": true,
       "items": {
         "type": "object", "additionalProperties": false, "required": ["route", "inputKind"],
         "properties": {
-          "route": {"enum": ["commit.plan", "commit-push.plan", "plan.apply", "converge.repos", "converge.branches.apply", "converge.branches.recover", "converge.branches.retire"]},
+          "route": {"enum": ["commit.plan", "commit-push.plan", "plan.apply", "converge.repos", "converge.branches.apply", "converge.branches.recover", "converge.branches.retire", "audit.lease.recover"]},
           "inputKind": {"enum": ["commit-plan", "operation-descriptor"]}
         }
       },
@@ -30,13 +30,19 @@
         {"contains": {"const": {"route": "converge.repos", "inputKind": "operation-descriptor"}}},
         {"contains": {"const": {"route": "converge.branches.apply", "inputKind": "operation-descriptor"}}},
         {"contains": {"const": {"route": "converge.branches.recover", "inputKind": "operation-descriptor"}}},
-        {"contains": {"const": {"route": "converge.branches.retire", "inputKind": "operation-descriptor"}}}
+        {"contains": {"const": {"route": "converge.branches.retire", "inputKind": "operation-descriptor"}}},
+        {"contains": {"const": {"route": "audit.lease.recover", "inputKind": "operation-descriptor"}}}
       ]
     },
     "provenanceGrantsAuthority": {"const": false},
     "durability": {
-      "type": "object", "additionalProperties": false, "required": ["fileFlush", "directorySync"],
-      "properties": {"fileFlush": {"const": "required"}, "directorySync": {"const": "required-posix-best-effort-windows"}}
+      "type": "object", "additionalProperties": false, "required": ["fileFlush", "directorySync", "publicationCommitPoint", "postCommitCleanup"],
+      "properties": {
+        "fileFlush": {"const": "required"},
+        "directorySync": {"const": "required-posix-best-effort-windows"},
+        "publicationCommitPoint": {"const": "pending-unlink-after-required-flushes"},
+        "postCommitCleanup": {"const": "typed-uncertainty-conservative-restart"}
+      }
     }
   }
 }

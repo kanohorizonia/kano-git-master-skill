@@ -1303,9 +1303,9 @@ TEST_CASE("Functional test harness creates isolated sandbox workspace", "[functi
 
 TEST_CASE("audit capability CLI publishes the exact closed route and input pairs",
           "[functional][audit][capability][KG-TSK-0125]") {
-    const auto ctx = CreateRemoteWithClone("audit-capability-closed-pairs");
+    const auto sandbox = CreateSandboxWorkspace("audit-capability-closed-pairs");
     const auto result =
-        RunKog({"audit", "capability", "--json"}, ctx.cloneRepo);
+        RunKog({"audit", "capability", "--json"}, sandbox.root);
     INFO(result.stdoutText);
     INFO(result.stderrText);
     REQUIRE(result.exitCode == 0);
@@ -1332,12 +1332,19 @@ TEST_CASE("audit capability CLI publishes the exact closed route and input pairs
         {{"route", "converge.branches.apply"}, {"inputKind", "operation-descriptor"}},
         {{"route", "converge.branches.recover"}, {"inputKind", "operation-descriptor"}},
         {{"route", "converge.branches.retire"}, {"inputKind", "operation-descriptor"}},
+        {{"route", "audit.lease.recover"}, {"inputKind", "operation-descriptor"}},
     });
     REQUIRE(capability.at("supportedInputs") == expectedPairs);
-    RequireNotContainsText(result.stdoutText, ctx.cloneRepo.generic_string());
+    const nlohmann::json durability = {
+        {"fileFlush", "required"}, {"directorySync", "required-posix-best-effort-windows"},
+        {"publicationCommitPoint", "pending-unlink-after-required-flushes"},
+        {"postCommitCleanup", "typed-uncertainty-conservative-restart"},
+    };
+    REQUIRE(capability.at("durability") == durability);
+    RequireNotContainsText(result.stdoutText, sandbox.root.generic_string());
     RequireNotContainsText(result.stdoutText, "plan-file");
 
-    RemoveSandboxWorkspace(ctx.sandbox);
+    RemoveSandboxWorkspace(sandbox);
 }
 
 TEST_CASE("converge abort reserves before state deletion and receipts deletion failure",

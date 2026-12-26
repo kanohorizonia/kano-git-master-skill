@@ -2,12 +2,14 @@
 
 #include "audit_contract.hpp"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace kano::git::commands {
@@ -17,6 +19,30 @@ inline constexpr std::string_view kOperationAuditCapabilitySchema =
 inline constexpr std::string_view kOperationAuditVerificationSchema =
     "kog.auditVerification";
 inline constexpr std::uint32_t kOperationAuditProtocolVersion = 1;
+
+inline constexpr std::string_view kLeaseRecoveryRoute = "audit.lease.recover";
+inline constexpr std::array<std::pair<std::string_view, std::string_view>, 8>
+    kSupportedRouteInputPairs = {{
+        {"commit.plan", "commit-plan"},
+        {"commit-push.plan", "commit-plan"},
+        {"plan.apply", "commit-plan"},
+        {"converge.repos", "operation-descriptor"},
+        {"converge.branches.apply", "operation-descriptor"},
+        {"converge.branches.recover", "operation-descriptor"},
+        {"converge.branches.retire", "operation-descriptor"},
+        {kLeaseRecoveryRoute, "operation-descriptor"},
+    }};
+
+constexpr auto IsSupportedRouteInputPair(std::string_view route,
+                                          std::string_view input) -> bool {
+    for (const auto& [candidate, kind] : kSupportedRouteInputPairs)
+        if (candidate == route && kind == input) return true;
+    return false;
+}
+
+enum class OperationAuditPublicationCommitState {
+    NotAttempted, FailedBeforeCommit, Committed, CommittedWithCleanupUncertainty,
+};
 
 struct OperationCorrelationEnvelope {
     std::string mode = "standalone";
@@ -58,6 +84,8 @@ struct OperationAuditPaths {
     std::filesystem::path incomplete;
 };
 
+class AuditEvidenceDirectory;
+
 class OperationAuditContext {
 public:
     static auto Reserve(OperationAuditSpec InSpec, std::string* OutError)
@@ -76,7 +104,10 @@ public:
                 std::string InStartedAtUtc,
                 int InExitCode,
                 std::string* OutError) -> bool;
+    // Both committed states return true. Callers must never roll back after unlink.
     auto Finalize(int InExitCode, std::string* OutError) -> bool;
+    [[nodiscard]] auto PublicationCommitState() const noexcept
+        -> OperationAuditPublicationCommitState { return mPublicationCommitState; }
     auto FreezeSupplementalInput(const std::filesystem::path& InSource,
                                  std::string_view InLabel,
                                  std::string_view InIdentity,
@@ -124,8 +155,11 @@ private:
     std::vector<audit::ArtifactReference> mSupplementalInputs;
     std::intptr_t mEventsHandle = -1;
     std::intptr_t mReceiptHandle = -1;
-    bool mFinalized = false;
-    bool mFinalizationAttempted = false;
+    OperationAuditPublicationCommitState mPublicationCommitState =
+        OperationAuditPublicationCommitState::NotAttempted;
+    std::unique_ptr<AuditEvidenceDirectory> mAttempt;
+    std::string mPendingBytes;
+    bool mReserved = false;
     bool mPoisoned = false;
     bool mIncompletePublished = false;
 };

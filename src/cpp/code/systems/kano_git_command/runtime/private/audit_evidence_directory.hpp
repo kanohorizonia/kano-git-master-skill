@@ -84,12 +84,15 @@ public:
     [[nodiscard]] static auto Open(const OperationAuditPaths& InPaths,
                                    AuditEvidenceOpenCode* OutCode)
         -> std::optional<AuditEvidenceDirectory>;
+    [[nodiscard]] auto Matches(const OperationAuditPaths& InPaths) const -> bool;
     [[nodiscard]] auto Probe(std::string_view InChildName) const
         -> AuditEvidenceProbe;
     [[nodiscard]] auto Read(std::string_view InChildName,
                             std::uintmax_t InLimit) const -> AuditEvidenceInput;
 
 private:
+    friend class OperationAuditContext;
+    [[nodiscard]] auto UnlinkPending(std::string_view InExpected) const -> bool;
     explicit AuditEvidenceDirectory(std::intptr_t InHandle) : mHandle(InHandle) {}
     std::intptr_t mHandle = -1;
 };

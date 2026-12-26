@@ -2,6 +2,37 @@
   "schema": "kog.regression.incident-map.v1",
   "incidents": [
     {
+      "incident_id": "KOA-BUG-0218",
+      "incident_date": "2026-12-26",
+      "root_cause": "KOG exposed seven operation inputs and two durability fields. Missing lease recovery and the ambiguous post-unlink result prevented the closed Ark audit v1 gate from admitting confirmed Backlog GC publication.",
+      "backlog_ref": "KOA-BUG-0218",
+      "change_ref": "KOA-BUG-0218",
+      "workflow_contracts": ["closed-audit-capability-v1"],
+      "regression_cases": [
+        {
+          "case_id": "KOA-BUG-0218/closed-kog-audit-capability",
+          "test_kind": "functional",
+          "test_file": "src/cpp/code/tests/kano_git_cli_tests/functional/functional_test_main.cpp",
+          "test_name": "audit capability CLI publishes the exact closed route and input pairs",
+          "mapping_state": "source-linked"
+        },
+        {
+          "case_id": "KOA-BUG-0218/reviewed-lease-recovery",
+          "test_kind": "functional",
+          "test_file": "src/cpp/code/tests/kano_git_cli_tests/functional/audit_lease_cli_test.cpp",
+          "test_name": "audit lease recovery requires exclusive ownership and exact reviewed metadata",
+          "mapping_state": "source-linked"
+        },
+        {
+          "case_id": "KOA-BUG-0218/lease-publication-commit-point",
+          "test_kind": "unit",
+          "test_file": "src/cpp/code/tests/kano_git_commit_plan_tests/unit/test_commit_plan_audit.cpp",
+          "test_name": "lease recovery checks descriptor fields and preserves the pending unlink commit point",
+          "mapping_state": "source-linked"
+        }
+      ]
+    },
+    {
       "root_cause": "The native foreach command discarded its dry-run option and dispatched serial and parallel commands, so a requested preview executed an ff-only parent update instead of reporting its plan.",
       "incident_id": "KOG-BUG-0148",
       "workflow_contracts": [

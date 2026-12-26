@@ -1,9 +1,10 @@
-// Read-only audit protocol commands.  Their JSON is intentionally a closed,
+// Audit protocol commands.  Their JSON is intentionally a closed,
 // path-free machine interface: evidence locations remain private to KOG.
 
 #include <CLI/CLI.hpp>
 
 #include "operation_audit.hpp"
+#include "audit_lease.hpp"
 #include "audit_handoff.hpp"
 #include "audit_verification.hpp"
 #include "audit_verification_internal.hpp"
@@ -70,8 +71,9 @@ auto EvaluateAuditVerification(const std::filesystem::path& InPlanFile,
 } // namespace
 
 void RegisterAudit(CLI::App& InApp) {
-    auto* command = InApp.add_subcommand("audit", "Read-only operation-audit protocol");
+    auto* command = InApp.add_subcommand("audit", "Operation audit protocol");
     command->require_subcommand(1);
+    RegisterAuditLease(*command);
 
     auto* capability = command->add_subcommand("capability", "Print the closed audit protocol capability");
     auto* capabilityJson = new bool{false};

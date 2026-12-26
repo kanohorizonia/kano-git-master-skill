@@ -5,6 +5,7 @@ target_sources(kano_git_command_runtime
     private/auto_model_policy.cpp
     private/command_executor.cpp
     private/audit_cmd.cpp
+    private/audit_lease.cpp
     private/audit_verification.cpp
     private/audit_evidence_directory.cpp
     private/audit_handoff.cpp

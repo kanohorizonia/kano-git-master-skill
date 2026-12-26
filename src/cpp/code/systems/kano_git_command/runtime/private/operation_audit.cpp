@@ -17,6 +17,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <random>
 #include <set>
@@ -539,23 +540,6 @@ auto SyncRegularFilePath(const std::filesystem::path& InPath,
 #endif
 }
 
-auto RemoveRegularFileAndSyncDirectory(const std::filesystem::path& InPath,
-                                       std::string* OutError) -> bool {
-    std::error_code ec;
-    const auto ioPath = runtime_path::NativeIoPath(InPath);
-    const auto status = std::filesystem::symlink_status(ioPath, ec);
-    if (ec || !std::filesystem::is_regular_file(status) ||
-        std::filesystem::is_symlink(status)) {
-        if (OutError) *OutError = "publication-pending sentinel is missing or unsafe";
-        return false;
-    }
-    if (!std::filesystem::remove(ioPath, ec) || ec) {
-        if (OutError) *OutError = "cannot clear publication-pending sentinel: " + ec.message();
-        return false;
-    }
-    return SyncDirectory(InPath.parent_path(), OutError);
-}
-
 auto PublishNoReplace(const std::filesystem::path& InTemp,
                       const std::filesystem::path& InFinal,
                       bool* OutPublished,
@@ -615,14 +599,6 @@ auto NewRunId(const std::string_view InPlanId,
     return "standalone-" + audit::Sha256Hex(material).substr(0, 40);
 }
 
-auto IsClosedAuditRoute(const std::string_view InRoute) -> bool {
-    static constexpr std::array<std::string_view, 7> routes = {
-        "commit.plan", "commit-push.plan", "plan.apply", "converge.repos",
-        "converge.branches.apply", "converge.branches.recover",
-        "converge.branches.retire"};
-    return std::find(routes.begin(), routes.end(), InRoute) != routes.end();
-}
-
 auto ValidateAuditSpecTokens(const OperationAuditSpec& InSpec,
                              std::string* OutError) -> bool {
     const bool commitPlan = InSpec.inputKind == "commit-plan";
@@ -631,19 +607,15 @@ auto ValidateAuditSpecTokens(const OperationAuditSpec& InSpec,
         if (OutError) *OutError = "unsupported closed audit input kind";
         return false;
     }
-    if (!IsClosedAuditRoute(InSpec.route)) {
-        if (OutError) *OutError = "unsupported closed audited route";
-        return false;
-    }
-    const bool routeInputPairValid = commitPlan
-        ? (InSpec.route == "commit.plan" ||
-           InSpec.route == "commit-push.plan" ||
-           InSpec.route == "plan.apply")
-        : (InSpec.route == "converge.repos" ||
-           InSpec.route == "converge.branches.apply" ||
-           InSpec.route == "converge.branches.recover" ||
-           InSpec.route == "converge.branches.retire");
-    if (!routeInputPairValid) {
+    if (!IsSupportedRouteInputPair(InSpec.route, InSpec.inputKind)) {
+        const bool known = std::any_of(kSupportedRouteInputPairs.begin(),
+            kSupportedRouteInputPairs.end(), [&](const auto& pair) {
+                return pair.first == InSpec.route;
+            });
+        if (!known) {
+            if (OutError) *OutError = "unsupported closed audited route";
+            return false;
+        }
         if (OutError) *OutError = "unsupported closed audited route/input-kind pair";
         return false;
     }
@@ -718,9 +690,9 @@ auto HasExactKeys(const nlohmann::json& InObject,
     });
 }
 
-auto ValidateConvergeDescriptorOptions(const std::string_view InRoute,
-                                       const nlohmann::json& InOptions,
-                                       std::string* OutError) -> bool {
+auto ValidateDescriptorOptions(const std::string_view InRoute,
+                               const nlohmann::json& InOptions,
+                               std::string* OutError) -> bool {
     const auto fail = [&](const std::string_view message) {
         if (OutError) *OutError = std::string(message);
         return false;
@@ -734,6 +706,13 @@ auto ValidateConvergeDescriptorOptions(const std::string_view InRoute,
             InOptions.at("jobs").get<std::int64_t>() <= 1000000;
     };
 
+    if (InRoute == kLeaseRecoveryRoute) {
+        static const std::set<std::string> keys{"confirm", "expectedMetadataSha256"};
+        if (!HasExactKeys(InOptions, keys) || !boolean("confirm") ||
+            !IsLowerHexOfSize(InOptions.at("expectedMetadataSha256"), 64))
+            return fail("invalid repository lease recovery options");
+        return true;
+    }
     if (InRoute == "converge.repos") {
         static const std::set<std::string> keys = {
             "abort", "agentIntentCommitMode", "forceWithLease", "jobs",
@@ -963,8 +942,8 @@ auto ValidateOperationCorrelationEnvelope(const OperationCorrelationEnvelope& In
     return true;
 }
 
-auto ParseOperationCorrelationEnvelope(const std::string_view InJson,
-                                       std::string* OutError)
+static auto ParseCorrelation(const std::string_view InJson, bool allowResolved,
+                             std::string* OutError)
     -> std::optional<OperationCorrelationEnvelope> {
     if (InJson.size() > (64U << 10U)) {
         if (OutError) *OutError = "correlation envelope exceeds 64 KiB";
@@ -1012,13 +991,23 @@ auto ParseOperationCorrelationEnvelope(const std::string_view InJson,
         load("parent_run_id", out.parentRunId); load("producer_id", out.producerId);
         load("route_id", out.routeId);
         std::string validationError;
-        if (!ValidateOperationCorrelationEnvelope(out, false, &validationError))
+        if (!ValidateOperationCorrelationEnvelope(out, allowResolved, &validationError))
             throw std::runtime_error(validationError);
         return out;
     } catch (const std::exception& ex) {
         if (OutError) *OutError = ex.what();
         return std::nullopt;
     }
+}
+
+auto ParseOperationCorrelationEnvelope(std::string_view InJson, std::string* OutError)
+    -> std::optional<OperationCorrelationEnvelope> {
+    return ParseCorrelation(InJson, false, OutError);
+}
+
+auto ParseFrozenCorrelationEnvelope(std::string_view InJson, std::string* OutError)
+    -> std::optional<OperationCorrelationEnvelope> {
+    return ParseCorrelation(InJson, true, OutError);
 }
 
 auto ResolveStandaloneCorrelation(OperationCorrelationEnvelope In,
@@ -1040,10 +1029,17 @@ auto BuildOperationDescriptor(const std::string_view InRoute,
                               const OperationCorrelationEnvelope& InCorrelation,
                               std::string* OutError) -> std::optional<std::string> {
     try {
-        const auto options = nlohmann::json::parse(InCanonicalOptionsJson);
+        std::size_t fields = 0;
+        const auto options = nlohmann::json::parse(InCanonicalOptionsJson,
+            [&](int depth, nlohmann::json::parse_event_t event, auto&) {
+                if (depth == 1 && event == nlohmann::json::parse_event_t::key) ++fields;
+                return true;
+            });
+        if (fields != options.size())
+            throw std::runtime_error("duplicate operation option");
         if (!options.is_object()) throw std::runtime_error("operation options must be an object");
         std::string optionsError;
-        if (!ValidateConvergeDescriptorOptions(InRoute, options, &optionsError))
+        if (!ValidateDescriptorOptions(InRoute, options, &optionsError))
             throw std::runtime_error(optionsError);
         std::string validationError;
         if (!ValidateOperationCorrelationEnvelope(InCorrelation, true, &validationError))
@@ -1059,6 +1055,15 @@ auto BuildOperationDescriptor(const std::string_view InRoute,
         if (OutError) *OutError = ex.what();
         return std::nullopt;
     }
+}
+
+auto ValidLeaseRecoveryDescriptor(std::string_view InBytes,
+                                  const OperationCorrelationEnvelope& InCorrelation) -> bool {
+    const auto doc = nlohmann::json::parse(InBytes, nullptr, false);
+    if (!doc.contains("options")) return false;
+    const auto canonical = BuildOperationDescriptor(
+        kLeaseRecoveryRoute, doc.at("options").dump(), InCorrelation, nullptr);
+    return canonical && *canonical == InBytes;
 }
 
 auto ResolveOperationAuditPaths(const OperationAuditSpec& InSpec,
@@ -1119,6 +1124,12 @@ auto OperationAuditContext::Reserve(OperationAuditSpec InSpec, std::string* OutE
             ? "resolved audit correlation requires a run id" : correlationError;
         return nullptr;
     }
+    if (InSpec.route == kLeaseRecoveryRoute &&
+        (InSpec.sourceBytes != InSpec.frozenBytes ||
+         !ValidLeaseRecoveryDescriptor(InSpec.frozenBytes, InSpec.correlation))) {
+        if (OutError) *OutError = "invalid frozen lease recovery descriptor";
+        return nullptr;
+    }
     auto sink = std::unique_ptr<OperationAuditContext>(new OperationAuditContext());
     sink->mSpec = std::move(InSpec);
     sink->mRunId = sink->mSpec.correlation.runId;
@@ -1154,6 +1165,12 @@ auto OperationAuditContext::Reserve(OperationAuditSpec InSpec, std::string* OutE
     if (!ReserveRunDirectory(sink->mPaths.attemptRoot, OutError)) return nullptr;
     if (!SyncDirectory(sink->mPaths.runRoot, OutError)) return nullptr;
 
+    auto attempt = AuditEvidenceDirectory::Open(sink->mPaths, nullptr);
+    if (!attempt) {
+        if (OutError) *OutError = "cannot pin reserved audit attempt";
+        return nullptr;
+    }
+    sink->mAttempt = std::make_unique<AuditEvidenceDirectory>(std::move(*attempt));
     const nlohmann::json pendingMarker = {
         {"schemaName", "kog.auditPublicationPending"},
         {"schemaVersion", 1},
@@ -1167,9 +1184,9 @@ auto OperationAuditContext::Reserve(OperationAuditSpec InSpec, std::string* OutE
     };
     auto pendingHandle = OpenExclusiveFile(
         sink->mPaths.publicationPending, OutError);
-    const auto pendingBytes = pendingMarker.dump() + '\n';
+    sink->mPendingBytes = pendingMarker.dump() + '\n';
     if (pendingHandle < 0 ||
-        !WriteAndSync(pendingHandle, pendingBytes, OutError)) {
+        !WriteAndSync(pendingHandle, sink->mPendingBytes, OutError)) {
         CloseHandleValue(pendingHandle);
         return nullptr;
     }
@@ -1215,11 +1232,12 @@ auto OperationAuditContext::Reserve(OperationAuditSpec InSpec, std::string* OutE
         gActiveAudit = sink->mPreviousActive;
         return nullptr;
     }
+    sink->mReserved = true;
     return sink;
 }
 
 OperationAuditContext::~OperationAuditContext() {
-    if (!mFinalized && !mFinalizationAttempted) {
+    if (mReserved && mPublicationCommitState == OperationAuditPublicationCommitState::NotAttempted) {
         std::string ignored;
         PublishReceipt(2, &ignored);
     }
@@ -1275,7 +1293,7 @@ auto OperationAuditContext::Append(std::string InAction,
                                    std::string InStartedAtUtc,
                                    const int InExitCode,
                                    std::string* OutError) -> bool {
-    if (mFinalized || mFinalizationAttempted) {
+    if (mPublicationCommitState != OperationAuditPublicationCommitState::NotAttempted) {
         if (OutError) *OutError = "cannot append after audit terminalization";
         return false;
     }
@@ -1334,7 +1352,7 @@ auto OperationAuditContext::Append(std::string InAction,
 }
 
 auto OperationAuditContext::Finalize(const int InExitCode, std::string* OutError) -> bool {
-    if (mFinalized || mFinalizationAttempted) {
+    if (mPublicationCommitState != OperationAuditPublicationCommitState::NotAttempted) {
         if (OutError) *OutError = "audit receipt already finalized or attempted";
         return false;
     }
@@ -1346,6 +1364,7 @@ auto OperationAuditContext::PublishIncompleteMarker(
     const bool InReceiptPublished,
     std::string* OutError) -> bool {
     if (mIncompletePublished) return true;
+    if (!mAttempt || !mAttempt->Matches(mPaths)) return false;
     const auto reason = audit::IsStableAuditId(InReasonCode)
         ? std::string(InReasonCode) : std::string("audit-publication-failed");
     const nlohmann::json marker = {
@@ -1383,7 +1402,7 @@ auto OperationAuditContext::PublishIncompleteMarker(
 }
 
 auto OperationAuditContext::PublishReceipt(const int InExitCode, std::string* OutError) -> bool {
-    mFinalizationAttempted = true;
+    mPublicationCommitState = OperationAuditPublicationCommitState::FailedBeforeCommit;
     const auto fail = [&](const std::string_view InReasonCode,
                           const std::string_view InMessage) -> bool {
         if (OutError && !InMessage.empty() && OutError->empty()) {
@@ -1393,6 +1412,8 @@ auto OperationAuditContext::PublishReceipt(const int InExitCode, std::string* Ou
         PublishIncompleteMarker(InReasonCode, false, &ignored);
         return false;
     };
+    if (!mAttempt || !mAttempt->Matches(mPaths))
+        return fail("event-stream-incomplete", "audit attempt directory changed");
     if (mPoisoned) {
         if (OutError) *OutError = "cannot publish a receipt after an audit append failure";
         return fail("event-stream-incomplete", {});
@@ -1493,15 +1514,32 @@ auto OperationAuditContext::PublishReceipt(const int InExitCode, std::string* Ou
         PublishIncompleteMarker("receipt-publication-pending", true, &ignored);
         return false;
     }
-    if (!RemoveRegularFileAndSyncDirectory(
-            mPaths.publicationPending, OutError)) {
+    const auto published = mAttempt->Read("receipt.json", serialized.json.size());
+    const auto* preSync = std::getenv("KOG_TEST_ONLY_AUDIT_FAIL_PENDING_PRE_UNLINK_SYNC");
+    if (!published.ready() || published.bytes != serialized.json ||
+        (TestModeEnabled() && preSync && std::string_view(preSync) == "1") ||
+        !SyncDirectory(mPaths.attemptRoot, OutError) || !mAttempt->Matches(mPaths) ||
+        !mAttempt->UnlinkPending(mPendingBytes)) {
+        if (OutError) *OutError = "publication-precommit-unverified";
         std::string ignored;
         PublishIncompleteMarker("receipt-publication-pending", true, &ignored);
         return false;
     }
+    // Unlink is irreversible. A lost cleanup sync may resurrect the sentinel
+    // on restart, in which case readers must continue to reject the receipt.
+    mPublicationCommitState = OperationAuditPublicationCommitState::Committed;
+    const auto* fault = std::getenv("KOG_TEST_ONLY_AUDIT_FAIL_PENDING_POST_UNLINK_SYNC");
+    if ((TestModeEnabled() && fault && std::string_view(fault) == "1") ||
+        !SyncDirectory(mPaths.attemptRoot, nullptr) || !mAttempt->Matches(mPaths) ||
+        mAttempt->Probe("publication-pending.json").code != AuditEvidenceReadCode::Missing) {
+        mPublicationCommitState =
+            OperationAuditPublicationCommitState::CommittedWithCleanupUncertainty;
+        std::cerr << "[audit-publication-cleanup-uncertain] Evidence committed. "
+                     "Pending removal may require reconciliation after restart.\n";
+        return true;
+    }
     PublishCatalogBestEffort(*this, OperationAuditCatalogState::Final,
                              audit::Sha256Hex(serialized.json), &receipt);
-    mFinalized = true;
     return true;
 }
 
@@ -1591,24 +1629,21 @@ auto OperationAuditContext::Spec() const -> const OperationAuditSpec& { return m
 auto OperationAuditContext::Paths() const -> const OperationAuditPaths& { return mPaths; }
 
 auto OperationAuditCapabilityJson() -> std::string {
+    auto inputs = nlohmann::json::array();
+    for (const auto& [route, kind] : kSupportedRouteInputPairs)
+        inputs.push_back({{"route", route}, {"inputKind", kind}});
     const nlohmann::json doc = {
         {"schemaName", kOperationAuditCapabilitySchema}, {"schemaVersion", 1},
         {"protocolVersion", kOperationAuditProtocolVersion},
         {"correlationEnvelopeVersions", {1}}, {"auditEventVersions", {1}},
         {"runReceiptVersions", {1}}, {"auditVerificationVersions", {1}},
         {"auditHandoffVersions", {1}},
-        {"supportedInputs", nlohmann::json::array({
-            {{"route", "commit.plan"}, {"inputKind", "commit-plan"}},
-            {{"route", "commit-push.plan"}, {"inputKind", "commit-plan"}},
-            {{"route", "plan.apply"}, {"inputKind", "commit-plan"}},
-            {{"route", "converge.repos"}, {"inputKind", "operation-descriptor"}},
-            {{"route", "converge.branches.apply"}, {"inputKind", "operation-descriptor"}},
-            {{"route", "converge.branches.recover"}, {"inputKind", "operation-descriptor"}},
-            {{"route", "converge.branches.retire"}, {"inputKind", "operation-descriptor"}}
-        })},
+        {"supportedInputs", std::move(inputs)},
         {"provenanceGrantsAuthority", false},
         {"durability", {{"fileFlush", "required"},
-                         {"directorySync", "required-posix-best-effort-windows"}}},
+                         {"directorySync", "required-posix-best-effort-windows"},
+                         {"publicationCommitPoint", "pending-unlink-after-required-flushes"},
+                         {"postCommitCleanup", "typed-uncertainty-conservative-restart"}}},
     };
     return doc.dump() + '\n';
 }

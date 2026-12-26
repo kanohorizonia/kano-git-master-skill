@@ -5,6 +5,13 @@
 
 namespace kano::git::commands {
 
+// Only pinned evidence may carry a resolved standalone run ID. The reader
+// still binds it to the requested run, attempt and receipt.
+auto ParseFrozenCorrelationEnvelope(std::string_view InJson, std::string* OutError)
+    -> std::optional<OperationCorrelationEnvelope>;
+auto ValidLeaseRecoveryDescriptor(std::string_view InBytes,
+                                  const OperationCorrelationEnvelope& InCorrelation) -> bool;
+
 // Internal entry for callers that already own the one pinned attempt handle.
 // It performs no namespace reopen; all markers and evidence use InDirectory.
 [[nodiscard]] auto ReadOperationAuditRunFromPinnedDirectory(

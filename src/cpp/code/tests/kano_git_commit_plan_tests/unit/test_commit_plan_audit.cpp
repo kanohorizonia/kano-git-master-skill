@@ -2,6 +2,7 @@
 
 #include "commit_plan_audit.hpp"
 #include "plan_utils.hpp"
+#include "runtime_path_layout.hpp"
 #include "shell_executor.hpp"
 
 #include <nlohmann/json.hpp>
@@ -193,6 +194,7 @@ TEST_CASE("KOG-TSK-0137 handoff capability and route pairs are closed",
         {"converge.branches.apply", "operation-descriptor"},
         {"converge.branches.recover", "operation-descriptor"},
         {"converge.branches.retire", "operation-descriptor"},
+        {"audit.lease.recover", "operation-descriptor"},
     };
     const auto capability = nlohmann::json::parse(OperationAuditCapabilityJson());
     REQUIRE(capability.size() == 11);
@@ -231,13 +233,23 @@ TEST_CASE("KOG-TSK-0137 handoff capability and route pairs are closed",
         spec.correlation.attempt = 1;
 
         std::string error;
+        if (spec.route == "audit.lease.recover") {
+            REQUIRE_FALSE(OperationAuditContext::Reserve(spec, &error));
+            const nlohmann::json options = {{"confirm", true},
+                {"expectedMetadataSha256", std::string(64, 'a')}};
+            const auto descriptor = BuildOperationDescriptor(spec.route, options.dump(),
+                                                             spec.correlation, &error);
+            REQUIRE(descriptor);
+            spec.sourceBytes = spec.frozenBytes = *descriptor;
+            error.clear();
+        }
         auto audit = OperationAuditContext::Reserve(spec, &error);
         INFO(error);
         REQUIRE(audit);
         const auto before = audit->Capture(root);
         REQUIRE(audit->Append(supported[index].first + ".mutation", root,
                               before, CurrentUtcIso8601(), 0, &error));
-        const auto attemptRoot = audit->Paths().attemptRoot;
+        const auto attemptRoot = runtime_path::NativeIoPath(audit->Paths().attemptRoot);
         REQUIRE(audit->Finalize(0, &error));
         audit.reset();
         const auto events = kano::git::audit::ParseAuditEventsJsonl(
@@ -269,6 +281,94 @@ TEST_CASE("KOG-TSK-0137 handoff capability and route pairs are closed",
         std::error_code ec;
         std::filesystem::remove_all(root, ec);
     }
+}
+
+TEST_CASE("lease recovery checks descriptor fields and preserves the pending unlink commit point",
+          "[Unit][Audit][Durability][KOA-BUG-0218]") {
+    const auto root = UniqueRoot("lease");
+    REQUIRE(std::filesystem::create_directories(root));
+    OperationAuditSpec spec;
+    spec.workspaceRoot = root;
+    spec.inputKind = "operation-descriptor";
+    spec.route = "audit.lease.recover";
+    spec.planId = "plan-lease";
+    spec.frozenFileName = "frozen-operation.json";
+    spec.correlation.runId = "run-lease";
+    std::string error;
+    const auto options = nlohmann::json{{"expectedMetadataSha256", std::string(64, 'b')},
+                                        {"confirm", true}};
+    for (const auto& [key, value] : nlohmann::json::object_t{
+             {"confirm", 1}, {"expectedMetadataSha256", std::string(64, 'G')}, {"path", "x"}}) {
+        auto invalid = options;
+        invalid[key] = value;
+        REQUIRE_FALSE(BuildOperationDescriptor(spec.route, invalid.dump(), spec.correlation, &error));
+    }
+    REQUIRE_FALSE(BuildOperationDescriptor(spec.route,
+        R"({"confirm":false,)" + options.dump().substr(1), spec.correlation, &error));
+    REQUIRE_FALSE(ParseOperationCorrelationEnvelope(
+        SerializeOperationCorrelationEnvelope(spec.correlation), &error));
+    const auto descriptor = BuildOperationDescriptor(spec.route, options.dump(), spec.correlation, &error);
+    REQUIRE(descriptor);
+    spec.inputIdentity = "operation-" + kano::git::audit::Sha256Hex(*descriptor);
+    spec.sourceBytes = spec.frozenBytes = *descriptor;
+    auto sink = OperationAuditContext::Reserve(spec, &error);
+    INFO(error);
+    REQUIRE(sink);
+    auto paths = sink->Paths();
+    paths.publicationPending = runtime_path::NativeIoPath(paths.publicationPending);
+    paths.incomplete = runtime_path::NativeIoPath(paths.incomplete);
+    const auto pending = ReadText(paths.publicationPending);
+    REQUIRE_FALSE(pending.empty());
+    using State = OperationAuditPublicationCommitState;
+    REQUIRE(sink->PublicationCommitState() == State::NotAttempted);
+    SECTION("a foreign marker cannot be unlinked") {
+        std::ofstream(paths.publicationPending, std::ios::binary) << "{}";
+        REQUIRE_FALSE(sink->Finalize(0, &error));
+        REQUIRE(sink->PublicationCommitState() == State::FailedBeforeCommit);
+        sink.reset();
+        REQUIRE(ReadText(paths.publicationPending) == "{}");
+    }
+    SECTION("missing pending file fails before commit and cannot be retried") {
+        REQUIRE(std::filesystem::remove(paths.publicationPending));
+        REQUIRE_FALSE(sink->Finalize(0, &error));
+        REQUIRE(sink->PublicationCommitState() == State::FailedBeforeCommit);
+        REQUIRE_FALSE(sink->Finalize(0, &error));
+        sink.reset();
+        REQUIRE(std::filesystem::exists(paths.incomplete));
+    }
+    SECTION("cleanup fault commits once and a resurrected sentinel blocks readback") {
+        SetAuditTestMode(true);
+#if defined(_WIN32)
+        _putenv_s("KOG_TEST_ONLY_AUDIT_FAIL_PENDING_POST_UNLINK_SYNC", "1");
+#else
+        setenv("KOG_TEST_ONLY_AUDIT_FAIL_PENDING_POST_UNLINK_SYNC", "1", 1);
+#endif
+        const auto committed = sink->Finalize(0, &error);
+#if defined(_WIN32)
+        _putenv_s("KOG_TEST_ONLY_AUDIT_FAIL_PENDING_POST_UNLINK_SYNC", "");
+#else
+        unsetenv("KOG_TEST_ONLY_AUDIT_FAIL_PENDING_POST_UNLINK_SYNC");
+#endif
+        SetAuditTestMode(false);
+        REQUIRE(committed);
+        REQUIRE(sink->PublicationCommitState() == State::CommittedWithCleanupUncertainty);
+        REQUIRE_FALSE(sink->Finalize(2, &error));
+        sink.reset();
+        REQUIRE_FALSE(std::filesystem::exists(paths.publicationPending));
+        REQUIRE_FALSE(std::filesystem::exists(paths.incomplete));
+        bool valid = false;
+        error.clear();
+        const auto verified = VerifyOperationAuditJson(spec, spec.correlation.runId, 1, &valid, &error);
+        INFO(error);
+        REQUIRE(verified);
+        REQUIRE(valid);
+        std::ofstream(paths.publicationPending, std::ios::binary) << pending;
+        REQUIRE_FALSE(VerifyOperationAuditJson(spec, spec.correlation.runId, 1, &valid, &error));
+        REQUIRE_FALSE(valid);
+        REQUIRE(error.find("pending") != std::string::npos);
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
 }
 
 TEST_CASE("KG-TSK-0125 observed audit phases join to one receipt",
